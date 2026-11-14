@@ -3,7 +3,7 @@
 MPS operator benchmarks across torch versions, shapes, layouts and dtypes.
 
 The goal is to show whether PyTorch's Metal backend is actually getting faster
-from 2.9 to 2.14 — and, just as importantly, to catch the cases where it got
+release over release, up to the current nightly — and, just as importantly, to catch the cases where it got
 faster on average while getting much slower for somebody.
 
 ## Why aggregates lie here
@@ -29,25 +29,44 @@ None of these would have been caught by benchmarking one shape, one layout and
 one dtype, and none of them would have shown up in a mean. So this suite sweeps
 the axes those bugs actually lived on, and reports the tail next to the average.
 
-## What the first sweep found
+## What the latest sweep found
 
-[FINDINGS.md](FINDINGS.md) has the detail; [REPORT.md](REPORT.md) is the
-generated output. Three regressions, each re-confirmed with a standalone script
-independent of the harness:
+Sweep of 2.12.1 → 2.13.0 → 2.14.0 → 2.15.0 → nightly (2.16.0.dev20261114) on an
+M4 Pro, macOS 27.2.1. [FINDINGS.md](FINDINGS.md) has the detail and the earlier
+sweeps; [REPORT.md](REPORT.md) is the generated output. Each item below was
+re-confirmed with a standalone script independent of the harness.
 
-1. **`torch.mv` on fp16 was 4.3x slower in 2.13.0, and only in 2.13.0.** fp32
-   unaffected. Cause is self-documented by a `TORCH_WARN_ONCE` in
-   `LinearAlgebra.mm`: the LORADOWN padding-overflow guard for #178056 routes
-   every fp16 GEMV to a metal fallback, which in 2.13.0 was slower than the path
-   it replaced. #186927's GEMV kernels made the fallback fast again in 2.14.0.
-2. **`max` over a strided view regressed 2.0x at 2.14.0 and is still there on
-   trunk** — in the same release where the reduction group's geomean doubled to
-   1.99x. The dense path improved; only the non-dense path regressed. Strided
-   `max` now costs 3.9x dense over the same element count.
-3. **`pow` on strided views regressed 1.6x on trunk vs 2.14.0**, unreleased.
+Throughput-mode geomean vs 2.12.1 (selected groups; all 14 in FINDINGS.md):
 
-Finding 2 is the thesis of this repo in a single release: geomean 1.99x, worst
-cell 0.49x.
+| group | 2.13.0 | 2.14.0 | 2.15.0 | nightly | worst on nightly |
+|---|---:|---:|---:|---:|---:|
+| attention | 3.51x | 3.30x | 3.28x | 4.66x | 2.62x |
+| reduction | 1.24x | 2.23x | 3.37x | 4.27x | 0.53x |
+| binary | 1.06x | 1.24x | 1.28x | 1.85x | 0.62x |
+| backward (training) | 1.01x | 0.98x | 1.00x | 1.80x | **0.52x** |
+| rnn (LSTM) | 0.99x | 0.98x | 0.98x | 1.71x | 0.89x |
+| pool / resample | 0.74x | 0.60x | 0.92x | 1.35x | **0.13x** |
+| matmul | 1.00x | 1.05x | 1.06x | 1.18x | 0.87x |
+| conv | 1.01x | 0.92x | 0.94x | 1.00x | 0.81x |
+
+1. **`upsample_nearest` 2x is 5.6x slower since 2.14.0 and still is on nightly**
+   (SD UNet `[2,1280,16,16]`: 0.30 → 1.66 ms; Flux VAE 1.6x; bilinear 2.0x).
+   Candidate: #186989, the migration of nearest upsampling to Metal.
+2. **`mse_loss` / `smooth_l1_loss` / `huber_loss` forward are 1.6–1.9x slower on
+   nightly at 4096², while ~4x faster at the small latent shape** the PRs were
+   benchmarked on. Unreleased (#201351, #202541, #202542).
+3. **fp16 `smooth_l1_loss` / `huber_loss` backward return an all-zero gradient**
+   for inputs over ~16K elements in every release through 2.15.0. This is a
+   correctness bug: `1/numel` is subnormal in fp16 and gets flushed. Fixed on
+   nightly only.
+4. **`adaptive_avg_pool2d` to 1x1 (every ResNet head) was 14x slower in 2.13.0 and
+   2.14.0.** Fixed in 2.15.0.
+
+The first sweep's findings re-check cleanly. The strided `max` regression was
+fixed in 2.15.0, and the strided `pow` regression that was "unreleased on trunk"
+shipped in 2.15.0 at 2.2x and is only partly recovered on nightly. On the cells
+both sweeps share, the October 2.14.0 numbers reproduce to a 1.006x geomean,
+with 99% of cells within ±15%.
 
 ### Failure patterns
 
@@ -114,6 +133,24 @@ unless you pass `--allow-mixed-env`.
 > series is worse than no series, because the discontinuity looks like a torch
 > regression.
 
+## Version window
+
+The default matrix is **2.12.1, 2.13.0, 2.14.0, 2.15.0 and the latest nightly**.
+Releases older than 2.12 are deliberately left out:
+
+- Nobody should be on them for MPS. The 2.9–2.11 history is already recorded in
+  the macOS 26.6.2 series under `results/` and in [FINDINGS.md](FINDINGS.md);
+  re-measuring it on every OS update buys nothing.
+- They cost a third of the sweep time and contribute only crash workarounds
+  (2.9.0 aborts the process on fp16 `smooth_l1_loss_backward`, for example).
+- The interesting comparisons are the last few releases against nightly,
+  which is where the MPSGraph -> Metal migrations are landing now.
+
+`nightly` is whatever `download.pytorch.org/whl/nightly/` serves when its venv is
+built; results are filed under the exact dev version (`2.16.0.dev20261114`). To
+move to a newer nightly, `rm -rf .envs/torch-nightly` and re-run. Use
+`--versions 2.9.0 ...` to reach back further when bisecting an old regression.
+
 ## Usage
 
 ```bash
@@ -170,7 +207,26 @@ row.
 ## Coverage
 
 Implemented: `overhead`, `unary`, `binary`, `reduction`, `normalization`,
-`matmul`.
+`matmul`, `conv`, `attention`, `copy`, `optimizer`, `backward`, `pool`, `rnn`,
+`scan`.
+
+The last four were added for the MPSGraph → Metal migrations that landed between
+2.15.0 and the 2.16 nightlies, at shapes from [WORKLOADS.md](WORKLOADS.md) or from
+the regimes the PRs themselves called out:
+
+- `backward`: layer_norm, softmax/log_softmax, train-mode batch_norm (dense and
+  channels_last), relu/silu/gelu/hardtanh backward, mse/smooth_l1/huber/BCE
+  forward and backward, weight_norm, and nn.Linear's two backward GEMMs. This
+  includes the narrow-row and few-long-row shapes #203984 fixed.
+- `pool`: max_pool2d (including YOLO's stride-1 SPPF), avg/adaptive_avg_pool2d,
+  nearest/bilinear upsampling, pixel_(un)shuffle, dense and channels_last.
+- `rnn`: nn.LSTM inference and a training step, from streaming (seq 1) to
+  bidirectional speech.
+- `scan`: cumsum (including the size-1 dim #202879 short-circuits), and sort and
+  top-k over a 128K-vocab row (the LLM sampling tail).
+
+`matmul` also gained `addmv` (#202539), and `binary` gained a column-broadcast
+`[N,D] * [N,1]` lane next to the existing suffix broadcast (#202744).
 
 `overhead` is the calibration group — ops that do essentially no work, so the
 other groups' `launch`-bound numbers can be read against a known floor. On an
@@ -178,8 +234,8 @@ M4 Pro that floor is ~170 µs for a sync round trip and ~12 µs per pipelined
 encoder, while pure Python dispatch is 0.6 µs. Anything cheaper than the floor
 is measuring the floor. See [MEASUREMENTS.md](MEASUREMENTS.md).
 
-Not yet: scan/cumulative, indexing and gather/scatter, copy/cast, attention,
-sort/topk, distributions, conv. Three entries in `regressions/`
+Not yet: indexing and gather/scatter, embedding, distributions, conv backward.
+Three entries in `regressions/`
 (`im2col-64bit-index`, `d2h-nondense-gather`, `inductor-layout-channels-last`)
 name cells in groups that do not exist yet and are therefore not detectable
 today.
@@ -193,5 +249,6 @@ torch, transformers, torchvision and diffusers.
 v1 is **eager-only**. The `torch.compile` / MPSInductor lane is not implemented,
 so pattern F — of which #192551 is a 4.5–9x example — is currently out of reach.
 
-Backward passes are not measured yet either, which leaves pattern G
-(`.contiguous()` on a grad path) uncovered.
+Backward kernels are measured directly (aten backward ops with saved forward
+results), not through autograd, so pattern G (`.contiguous()` inserted on a grad
+path) is still only partly covered.

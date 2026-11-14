@@ -1,4 +1,153 @@
-# Findings — first full sweep
+# Findings
+
+## Sweep 3 — 2.12.1 → 2.15.0 → nightly, macOS 27.2.1 (2026-11-14)
+
+(Sweep 2, 2.14.0 vs trunk on macOS 27.0.1 in October, produced data in
+`results/` but no separate write-up; it is the baseline for the
+reproducibility check below.)
+
+Apple M4 Pro (20 GPU cores), macOS 27.2.1 build 26B131, torch 2.12.1 / 2.13.0 /
+2.14.0 / 2.15.0 / 2.16.0.dev20261114 (nightly), full matrix, 3 interleaved
+passes, 14 groups, ~4,100 cases × 2 timing modes per version-pass. Peak-probe
+drift was 13% on bandwidth (2.15.0 runs read low) and 4% on FLOP/s, so treat
+anything under ~1.15x as noise. Every numbered finding was re-confirmed with a
+standalone script (median of 9 × 100 calls), independent of the harness.
+
+### Reproducibility
+
+2.14.0 was re-measured against the October sweep on macOS 27.0.1. Over the
+1,393 cells both sweeps share: **throughput geomean 1.006x, 99% of cells within
+±15%.** Latency mode is noisier across the OS update (76% within ±15%, 91%
+within ±25%); the outliers are cells dominated by one sync round trip, which
+moves with the OS, not with torch. Standalone re-checks of the three findings
+from the first sweep:
+
+| first-sweep finding | 2.12.1 | 2.13.0 | 2.14.0 | 2.15.0 | nightly |
+|---|---:|---:|---:|---:|---:|
+| 1. `mv` 4096² fp16, ms | 0.527 | 0.720 | 0.162 | 0.161 | 0.134 |
+| 2. `max(x[:, ::2])` fp16, ms | 0.294 | 0.293 | **0.504** | 0.279 | 0.278 |
+| 3. `pow(x, y.T)` fp16, ms | 0.732 | 0.736 | 0.737 | **1.637** | 0.946 |
+
+Finding 1 still reproduces (2.13.0 slow, fixed in 2.14.0). Finding 2 reproduces
+and **was fixed in 2.15.0**. Finding 3 was "unreleased on trunk" in October; it
+**shipped in 2.15.0** at 2.2x and is only partly recovered on nightly (1.3x).
+
+### The trend
+
+Throughput-mode geomean vs 2.12.1, with the worst cell, from [REPORT.md](REPORT.md):
+
+| group | 2.13.0 | 2.14.0 | 2.15.0 | nightly | worst on nightly |
+|---|---:|---:|---:|---:|---:|
+| attention | 3.51x | 3.30x | 3.28x | **4.66x** | 2.62x |
+| reduction | 1.24x | 2.23x | 3.37x | **4.27x** | 0.53x |
+| scan (cumsum/sort/topk) | 2.37x | 2.33x | 2.37x | 2.81x | 1.08x |
+| copy | 0.99x | 2.27x | 2.28x | 2.51x | 0.92x |
+| overhead (dispatch floor) | 1.29x | 1.81x | 1.72x | 2.31x | 0.85x |
+| unary | 1.40x | 1.57x | 1.53x | 1.97x | 0.87x |
+| binary | 1.06x | 1.24x | 1.28x | 1.85x | 0.62x |
+| backward (training) | 1.01x | 0.98x | 1.00x | **1.80x** | **0.52x** |
+| rnn (LSTM) | 0.99x | 0.98x | 0.98x | **1.71x** | 0.89x |
+| normalization | 1.26x | 1.15x | 1.39x | 1.59x | 0.74x |
+| optimizer | 0.93x | 0.92x | 1.15x | 1.36x | 0.68x |
+| pool / resample | 0.74x | 0.60x | 0.92x | 1.35x | **0.13x** |
+| matmul | 1.00x | 1.05x | 1.06x | 1.18x | 0.87x |
+| conv | 1.01x | 0.92x | 0.94x | 1.00x | 0.81x |
+
+Nightly is the largest single step in the series, almost entirely from the
+MPSGraph → Metal migrations between 2.15.0 and 2.16 (training backward kernels,
+LSTM, SDPA, broadcast binary). Conv is the one group that has not moved since
+2.12.1. And the pattern from the first sweep holds: the two groups with the
+biggest new wins, backward and pool, also carry the worst cells.
+
+### 1. `upsample_nearest` 2x regressed 5.6x in 2.14.0 — still on nightly
+
+| torch | nearest 2x `[2,1280,16,16]` f16 (SD UNet) | nearest 2x `[1,256,512,512]` bf16 (Flux VAE) | bilinear 2x `[1,128,192,256]` f16 (ZoeDepth) |
+|---|---:|---:|---:|
+| 2.12.1 | 0.295 ms | 4.81 ms | 0.598 ms |
+| 2.13.0 | 0.384 ms | 4.75 ms | 0.599 ms |
+| 2.14.0 | **1.660 ms** | **7.62 ms** | **1.192 ms** |
+| 2.15.0 | 1.660 ms | 7.62 ms | 1.192 ms |
+| nightly | 1.659 ms | 7.62 ms | 1.199 ms |
+
+Every SD/SDXL UNet up-block and every SD/Flux/Wan VAE decoder runs this op
+(`upsample_nearest2d` in [WORKLOADS.md](WORKLOADS.md)). Dense and channels_last
+both regressed. The only nearest-upsample commit in `v2.13.0..v2.14.0` is
+**#186989** (*Migrate upsample nearest forward to Metal kernels*), which makes it
+the candidate; it has not been bisected. The bilinear regression lands in the
+same release with no matching commit, so it is pinned to the release interval
+only. **The most user-visible open regression in this sweep.**
+
+### 2. `mse_loss` / `smooth_l1_loss` / `huber_loss` forward 1.7–1.9x slower on nightly — unreleased
+
+| torch | `mse_loss` 4096² f32 | f16 |
+|---|---:|---:|
+| 2.15.0 | 0.556 ms | 0.293 ms |
+| nightly | **1.081 ms** | **0.498 ms** |
+
+All three losses regress by the same ratio in every dtype at the large shape
+(`backward/*_loss/big` in REPORT.md: 1.6x half, 1.85x fp32). At the small
+`[8,4,64,64]` diffusion-latent shape the same PRs made them **~4x faster**: a
+shape-regime crossover (pattern E), where the PR's benchmark sat on the winning
+side. Candidates are the forward migrations #201351 (mse), #202541 (smooth_l1)
+and #202542 (huber), which all land after 2.15.0. Their backward ports (#202302,
+#202311, #202312) are faster at both shapes. The likely cause is the fused
+reduction in the new forward kernels scaling worse than the generic `mean`
+kernel. Unshipped, so it is the most actionable item here.
+
+### 3. fp16 `smooth_l1_loss` / `huber_loss` backward returns all-zero gradients through 2.15.0
+
+Found while making the new `backward` group run on every version. This is a
+correctness bug, not a performance one. With `reduction="mean"`, the
+per-element gradient is `1/numel`, which drops below fp16's smallest normal
+(6.1e-5) once there are more than ~16K elements. MPS flushes it to zero:
+
+| torch | fp16, 131072 elements: nonzero grad entries |
+|---|---:|
+| 2.11.0 – 2.15.0 | **0 / 131072** (CPU: 130752) |
+| nightly | 130752 / 131072 |
+
+bf16 and `mse_loss` are unaffected. fp16 training with either loss on MPS
+silently does not learn. Fixed on nightly by the Metal ports #202311 / #202312,
+but no shipped release has the fix. On 2.9.0 the same op in fp16/bf16 aborts the
+process instead (an uncatchable MPSGraph LLVM assert), which is why the
+`backward` group skips that case there.
+
+### 4. `adaptive_avg_pool2d` to 1x1 was 14x slower in 2.13.0 – 2.14.0, fixed in 2.15.0
+
+| torch | `[8,2048,7,7]` → 1 f32 (ResNet-50 head) |
+|---|---:|
+| 2.12.1 | 0.034 ms |
+| 2.13.0 | **0.478 ms** |
+| 2.14.0 | **0.478 ms** |
+| 2.15.0 | 0.009 ms |
+| nightly | 0.007 ms |
+
+Global average pooling lowers to `mean` over H×W, and `mean` moved to a native
+Metal kernel in 2.13.0 (#180709); the 2.15.0 reduction work (#198646 among
+others) made it 4x *faster* than 2.12.1. Shipped in two releases, now fixed.
+Recorded because the `reduction` group's geomean in those releases (1.24x,
+2.23x) gave no hint of it.
+
+### Also visible, not separately confirmed
+
+- `lt` on a transposed operand regressed 2x in 2.13.0 (fp32 0.64 → 1.25 ms),
+  partly recovered on nightly (1.04 ms).
+- `amin` over strided views regressed 1.6–1.9x in 2.13.0 and has not recovered.
+- The new column-broadcast lane (`[N,D] * [N,1]`) shows `pow` 2.4x slower in
+  2.15.0, the same release and cause as first-sweep finding 3, and recovered on
+  nightly (#202744).
+
+### Caveats
+
+- One machine, one OS build. Bisection to a PR was not done for any finding
+  above; the PRs named are the only commits in the release interval that touch
+  the op, which makes them candidates, not causes.
+- 2.15.0's runs read 13% low on the bandwidth probe. The confirmations above
+  were re-run standalone, and show the same ratios.
+
+---
+
+## Sweep 1 — 2.9.0 → trunk, macOS 26.6.2 (2026-09-18)
 
 Apple M4 Pro (20 GPU cores), macOS 26.6.2 build 25G83, torch 2.9.0 / 2.11.0 /
 2.13.0 / 2.14.0 / 2.15.0a0+git9a7fba2, 3 interleaved passes, `--quick` subset
@@ -8,7 +157,7 @@ Peak-probe drift across the sweep was 10% on bandwidth and 3–4% on FLOP/s, so
 treat anything under ~1.15x as noise. Every finding below is well outside that
 and was re-confirmed with a standalone script, independent of the harness.
 
-## The trend
+### The trend
 
 Throughput-mode geomean vs 2.9.0:
 
@@ -28,7 +177,7 @@ which lifts every small-tensor op regardless of kernel quality.
 Now the `worst` column for that same doubled reduction group: **0.49x**. That
 gap is the entire reason this repo exists.
 
-## 1. `torch.mv` on fp16 was 4.3x slower in 2.13.0 — and only in 2.13.0
+### 1. `torch.mv` on fp16 was 4.3x slower in 2.13.0 — and only in 2.13.0
 
 Independent confirmation, median of 9 × 100 calls:
 
@@ -56,7 +205,7 @@ now costs nothing.
 The correctness fix was right. The cost of the fallback it selected was not
 measured at the time, and one release shipped with fp16 decode GEMV 4.3x slow.
 
-## 2. `max` over a strided view regressed 2.0x at 2.14.0 — still present on trunk
+### 2. `max` over a strided view regressed 2.0x at 2.14.0 — still present on trunk
 
 | torch | `max` on `x[:, ::2]` fp16 | `max` on dense fp16 |
 |---|---:|---:|
@@ -75,7 +224,7 @@ case falls back to something worse. It is the single clearest live example of
 why the geomean cannot be the only number reported, and unlike finding 1 it has
 not been fixed.
 
-## 3. `pow` on strided views regressed 1.6x on trunk, unreleased
+### 3. `pow` on strided views regressed 1.6x on trunk, unreleased
 
 | torch | `pow` on `x[:, ::2]` fp16 | bf16 |
 |---|---:|---:|
@@ -87,7 +236,7 @@ Also visible at the launch-bound shape (`pow` with a scalar, fp32: 0.006 →
 
 This one has not shipped yet, which makes it the most actionable of the three.
 
-## Caveats
+### Caveats
 
 - One machine, one OS build, one `--quick` sweep of three passes. Findings 1–3
   were re-confirmed with a standalone script but not on a second machine.
