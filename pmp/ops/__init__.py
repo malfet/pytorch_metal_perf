@@ -24,6 +24,10 @@ GROUP_NAMES = (
     "attention",
     "copy",
     "optimizer",
+    "backward",
+    "pool",
+    "rnn",
+    "scan",
 )
 
 

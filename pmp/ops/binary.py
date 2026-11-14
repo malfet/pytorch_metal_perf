@@ -26,6 +26,9 @@ PAIRS = (
     ("oslice-dense", "outer_slice", "dense"),
     ("offset1-dense", "offset1", "dense"),
     ("dense-bcast", "dense", "broadcast"),
+    # Per-row scale [N, D] * [N, 1]. #202744 replaced the suffix-only broadcast
+    # kernels with a generic strided one; the column case is the other half.
+    ("dense-colbcast", "dense", "col_broadcast"),
     ("dense-scalar", "dense", "scalar"),
     ("dense-cpuscalar", "dense", "cpu_scalar"),
 )
@@ -47,6 +50,9 @@ OPS = {
 }
 
 QUICK_OPS = ("add", "mul", "div", "pow")
+
+#: Ops whose signature has no Python-scalar overload (torch.maximum(t, 1.5) is a TypeError).
+_TENSOR_ONLY = ("maximum", "atan2")
 
 
 def _operand(variant: str, shape, dtype):
@@ -75,6 +81,8 @@ def cases(cfg: SweepConfig) -> Iterator[Case]:
             for bound in cfg.bounds:
                 shape = LAUNCH_SHAPE if bound == "launch" else MEMORY_SHAPE
                 for label, va, vb in pairs:
+                    if vb == "scalar" and op_name in _TENSOR_ONLY:
+                        continue
                     try:
                         a = make(shape, dtype, va)
                         b = _operand(vb, shape, dtype)

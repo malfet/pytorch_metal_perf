@@ -154,6 +154,23 @@ def _gemv_cases(cfg: SweepConfig) -> Iterator[Case]:
                 modes=cfg.modes,
                 tags={"pattern": "E", "pr": 186927},
             )
+            # addmv is what F.linear(x_1d, W, bias) lowers to -- the bias'd GEMV
+            # of a batch-1 decode step. Both moved MPSGraph -> Metal in #202539.
+            bias = torch.empty(m, dtype=dtype, device="mps").uniform_(-1, 1)
+            yield Case(
+                group="matmul",
+                op="addmv",
+                variant=f"{m}x{k}",
+                dtype=dtype_name,
+                bound="memory",
+                shape=(m, k),
+                fn=(lambda x=a, y=v, b=bias: torch.addmv(b, x, y)),
+                bytes_moved=(m * k + k + 2 * m) * esize,
+                flops=2 * m * k,
+                out_bytes=m * esize,
+                modes=cfg.modes,
+                tags={"pattern": "A/E", "pr": 202539},
+            )
 
 
 #: (label, tokens, K, N): nn.Linear as LLMs call it, [1, tokens, K] x [N, K]^T.

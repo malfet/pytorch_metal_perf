@@ -188,44 +188,44 @@ the suite does not measure it. *Example* is the single heaviest signature.
 |---|---|---:|---:|---|---|---|---|
 | `linear` | matmul | 31.6% | 31 | bf16, f16, f32 | T, perm, strided | matmul | sdxl-unet: `f16[2,1024,1280] · f16[10240,1280] · f16[10240]` |
 | `add` | elementwise | 10.8% | 33 | bf16, f16, f32, i32, i64 | T, cl, perm, strided | binary | sdxl-unet: `f16[2,1024,1280] · f16[2,1024,1280]` |
-| `convolution` | conv | 8.4% | 22 | bf16, f16, f32 | T, cl, perm |  | wan-vae-decode: `bf16[1,96,6,322,482] · bf16[96,96,3,3,3] · bf16[96]` |
+| `convolution` | conv | 8.4% | 22 | bf16, f16, f32 | T, cl, perm | conv | wan-vae-decode: `bf16[1,96,6,322,482] · bf16[96,96,3,3,3] · bf16[96]` |
 | `mul` | elementwise | 8.0% | 25 | bf16, c64, f16, f32, i32, i64 | T, cl, perm, strided | binary | ltx-video-vae-decode: `bf16[1,33,128,192,128]{T} · f32[1,33,128,192,1]` |
-| `gelu` | elementwise | 4.0% | 17 | bf16, f16, f32 | T, strided |  | sdxl-unet: `f16[2,1024,5120]{strided}` |
-| `_to_copy` | copy/layout | 3.8% | 16 | bf16, bool, f16, f32, i64 | T, perm, strided |  | ltx-video-vae-decode: `f32[1,33,128,192,128]{T}` |
-| `native_batch_norm` | norm | 3.5% | 6 | f16, f32 | cl |  | resnet50: `f32[8,256,56,56] · f32[256] · f32[256] · …(+2)` |
-| `_scaled_dot_product_attention_math_for_mps` | attention | 3.2% | 24 | bf16, f16, f32 | perm, strided |  | sd15-unet: `f16[2,8,4096,40]{perm} · f16[2,8,4096,40]{perm} · f16[2,8,4096,40]{perm}` |
-| `silu` | elementwise | 2.8% | 16 | bf16, f16, f32 | perm |  | ltx-video-vae-decode: `bf16[1,128,33,128,192]` |
-| `clone` | copy/layout | 2.4% | 25 | bf16, f16, f32, i32, i64 | T, bcast, cl, perm, strided |  | zoedepth: `f32[16,769,769]{perm}` |
-| `relu` | elementwise | 2.4% | 8 | f16, f32 | cl |  | resnet50: `f32[8,256,56,56]` |
-| `cat` | copy/layout | 2.3% | 23 | bf16, bool, c64, f16, f32, i64 | T, bcast, cl3d, perm, strided |  | ltx-video-vae-decode: `bf16[1,128,1,128,192] · bf16[1,128,33,128,192] · bf16[1,128,1,128,192]` |
+| `gelu` | elementwise | 4.0% | 17 | bf16, f16, f32 | T, strided | unary | sdxl-unet: `f16[2,1024,5120]{strided}` |
+| `_to_copy` | copy/layout | 3.8% | 16 | bf16, bool, f16, f32, i64 | T, perm, strided | copy | ltx-video-vae-decode: `f32[1,33,128,192,128]{T}` |
+| `native_batch_norm` | norm | 3.5% | 6 | f16, f32 | cl | normalization | resnet50: `f32[8,256,56,56] · f32[256] · f32[256] · …(+2)` |
+| `_scaled_dot_product_attention_math_for_mps` | attention | 3.2% | 24 | bf16, f16, f32 | perm, strided | attention | sd15-unet: `f16[2,8,4096,40]{perm} · f16[2,8,4096,40]{perm} · f16[2,8,4096,40]{perm}` |
+| `silu` | elementwise | 2.8% | 16 | bf16, f16, f32 | perm | unary | ltx-video-vae-decode: `bf16[1,128,33,128,192]` |
+| `clone` | copy/layout | 2.4% | 25 | bf16, f16, f32, i32, i64 | T, bcast, cl, perm, strided | copy | zoedepth: `f32[16,769,769]{perm}` |
+| `relu` | elementwise | 2.4% | 8 | f16, f32 | cl | unary | resnet50: `f32[8,256,56,56]` |
+| `cat` | copy/layout | 2.3% | 23 | bf16, bool, c64, f16, f32, i64 | T, bcast, cl3d, perm, strided | copy | ltx-video-vae-decode: `bf16[1,128,1,128,192] · bf16[1,128,33,128,192] · bf16[1,128,1,128,192]` |
 | `native_layer_norm` | norm | 2.1% | 19 | bf16, f16, f32 | T, perm | normalization | sdxl-unet: `f16[2,1024,1280] · f16[1280] · f16[1280]` |
-| `native_group_norm` | norm | 1.8% | 6 | bf16, f16, f32 | cl |  | flux-vae-decode: `bf16[1,128,1024,1024] · bf16[128] · bf16[128]` |
+| `native_group_norm` | norm | 1.8% | 6 | bf16, f16, f32 | cl | normalization | flux-vae-decode: `bf16[1,128,1024,1024] · bf16[128] · bf16[128]` |
 | `pow` | elementwise | 1.6% | 13 | f16, f32 | T, perm | binary | ltx-video-vae-decode: `f32[1,33,128,192,128]{T}` |
 | `div` | elementwise | 1.6% | 17 | bf16, f16, f32 | bcast, cl, perm, strided | binary | wan-vae-decode: `f32[1,96,4,320,480] · f32[1,96,4,320,480]{bcast}` |
 | `mean` | reduction | 0.9% | 16 | f16, f32 | T, cl, perm | reduction | ltx-video-vae-decode: `f32[1,33,128,192,128]{T}` |
-| `linear_backward` | matmul | 0.7% | 2 | bf16, f32 |  |  | llama-3.2-1b: `bf16[1,256,2048] · bf16[1,256,8192] · bf16[8192,2048]` |
-| `bmm` | matmul | 0.7% | 7 | f32 | T, perm |  | llama-3.2-1b: `f32[32,256,64]{perm} · f32[32,64,256]{T}` |
+| `linear_backward` | matmul | 0.7% | 2 | bf16, f32 |  | backward | llama-3.2-1b: `bf16[1,256,2048] · bf16[1,256,8192] · bf16[8192,2048]` |
+| `bmm` | matmul | 0.7% | 7 | f32 | T, perm | matmul | llama-3.2-1b: `f32[32,256,64]{perm} · f32[32,64,256]{T}` |
 | `addmm` | matmul | 0.5% | 1 | f32 |  | matmul | gpt2: `f32[3072] · f32[512,768] · f32[768,3072]` |
-| `addcmul` | elementwise | 0.4% | 1 | bf16 |  |  | llama-3.2-1b: `bf16[8192,2048] · bf16[8192,2048] · bf16[8192,2048]` |
-| `addcdiv` | elementwise | 0.4% | 1 | bf16 |  |  | llama-3.2-1b: `bf16[8192,2048] · bf16[8192,2048] · bf16[8192,2048]` |
-| `upsample_bilinear2d` | copy/layout | 0.4% | 4 | f32 | cl |  | zoedepth: `f32[1,128,192,256]` |
+| `addcmul` | elementwise | 0.4% | 1 | bf16 |  | optimizer | llama-3.2-1b: `bf16[8192,2048] · bf16[8192,2048] · bf16[8192,2048]` |
+| `addcdiv` | elementwise | 0.4% | 1 | bf16 |  | optimizer | llama-3.2-1b: `bf16[8192,2048] · bf16[8192,2048] · bf16[8192,2048]` |
+| `upsample_bilinear2d` | copy/layout | 0.4% | 4 | f32 | cl | pool | zoedepth: `f32[1,128,192,256]` |
 | `convolution_backward` | conv | 0.4% | 1 | f32 |  |  | resnet50: `f32[8,256,56,56] · f32[8,64,56,56] · f32[256,64,1,1]` |
-| `hardswish` | elementwise | 0.4% | 2 | f32 |  |  | fasterrcnn_mobilenet: `f32[1,672,50,68]` |
-| `native_batch_norm_backward` | norm | 0.4% | 1 | f32 |  |  | resnet50: `f32[8,256,56,56] · f32[8,256,56,56] · f32[256] · …(+4)` |
+| `hardswish` | elementwise | 0.4% | 2 | f32 |  | unary | fasterrcnn_mobilenet: `f32[1,672,50,68]` |
+| `native_batch_norm_backward` | norm | 0.4% | 1 | f32 |  | backward | resnet50: `f32[8,256,56,56] · f32[8,256,56,56] · f32[256] · …(+4)` |
 | `_softmax` | softmax | 0.3% | 4 | f32 |  | normalization | t5-small: `f32[1,8,512,512]` |
-| `lerp` | elementwise | 0.3% | 1 | bf16 |  |  | llama-3.2-1b: `bf16[8192,2048] · bf16[8192,2048]` |
+| `lerp` | elementwise | 0.3% | 1 | bf16 |  | optimizer | llama-3.2-1b: `bf16[8192,2048] · bf16[8192,2048]` |
 | `index` | gather/scatter | 0.3% | 4 | f16, f32, i64 |  |  | zoedepth: `f32[2964,16] · i64[591361]` |
-| `threshold_backward` | elementwise | 0.3% | 1 | f32 |  |  | resnet50: `f32[8,256,56,56] · f32[8,256,56,56]` |
+| `threshold_backward` | elementwise | 0.3% | 1 | f32 |  | backward | resnet50: `f32[8,256,56,56] · f32[8,256,56,56]` |
 | `tanh` | elementwise | 0.3% | 4 | bf16, f16, f32 |  | unary | phi-2: `f16[1,512,10240]` |
 | `constant_pad_nd` | copy/layout | 0.3% | 3 | bf16, f32, i64 | perm, strided |  | wan-vae-decode: `bf16[1,96,6,320,480]` |
-| `upsample_nearest2d` | copy/layout | 0.2% | 6 | bf16, f16, f32 | cl |  | flux-vae-decode: `bf16[1,256,512,512]` |
+| `upsample_nearest2d` | copy/layout | 0.2% | 6 | bf16, f16, f32 | cl | pool | flux-vae-decode: `bf16[1,256,512,512]` |
 | `_fused_rms_norm` | norm | 0.2% | 3 | bf16 |  | normalization | flux-dev: `bf16[1,4608,24,128] · bf16[128]` |
 | `sqrt` | elementwise | 0.2% | 2 | bf16, f32 |  | unary | llama-3.2-1b: `bf16[8192,2048]` |
 | `index_put` | gather/scatter | 0.2% | 1 | f32, i64 |  |  | fasterrcnn_mobilenet: `f32[1000,256,7,7] · i64[1000] · f32[1000,256,7,7]` |
 | `neg` | elementwise | 0.1% | 8 | bf16, f16, i64 | strided | unary | flux-dev: `bf16[1,4608,24,64]{strided}` |
 | `norm` | reduction | 0.1% | 1 | f32 | perm |  | wan-vae-decode: `f32[1,96,4,320,480]` |
 | `stack` | copy/layout | 0.1% | 4 | bf16, f32, i32 | bcast, strided |  | flux-dev: `bf16[1,4608,24,64] · bf16[1,4608,24,64]{strided}` |
-| `copy_` | copy/layout | 0.1% | 2 | bf16, f32 | strided |  | wan2.1-1.3b: `bf16[1,5400,12,64]{strided} · bf16[1,5400,12,64]` |
+| `copy_` | copy/layout | 0.1% | 2 | bf16, f32 | strided | copy | wan2.1-1.3b: `bf16[1,5400,12,64]{strided} · bf16[1,5400,12,64]` |
 
 ## Per-model detail
 

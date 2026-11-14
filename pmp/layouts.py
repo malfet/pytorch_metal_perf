@@ -24,7 +24,7 @@ CORE_VARIANTS = (
 )
 
 #: Adds the broadcast lane; only meaningful for binary ops.
-BINARY_VARIANTS = CORE_VARIANTS + ("broadcast",)
+BINARY_VARIANTS = CORE_VARIANTS + ("broadcast", "col_broadcast")
 
 #: 4D-only.
 IMAGE_VARIANTS = ("dense", "channels_last")
@@ -36,6 +36,7 @@ _VARIANT_DOC = {
     "outer_slice": "x[::2]; rows contiguous but tensor non-dense (equal-strided)",
     "offset1": "contiguous but storage_offset=1; exercises alignment assumptions",
     "broadcast": "leading dim expanded from 1; stride 0",
+    "col_broadcast": "last dim expanded from 1 ([N, 1] -> [N, D]); inner stride 0",
     "channels_last": "NCHW logical, NHWC physical",
 }
 
@@ -86,6 +87,9 @@ def make(shape, dtype, variant: str = "dense", device: str = "mps") -> torch.Ten
         if len(shape) < 2:
             raise ValueError("broadcast needs rank >= 2")
         return _fill((1,) + shape[1:], dtype, device).expand(shape)
+    if variant == "col_broadcast":
+        # [N, 1] against [N, D]: a per-row scale, e.g. RMSNorm's x * rsqrt(var).
+        return _fill(shape[:-1] + (1,), dtype, device).expand(shape)
 
     if variant == "channels_last":
         if len(shape) != 4:
