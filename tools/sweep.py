@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -29,7 +30,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 ENVS = REPO / ".envs"
-DEFAULT_VERSIONS = ("2.9.0", "2.11.0", "2.13.0", "2.14.0", "local")
+# Releases older than 2.12 are deliberately not in the default matrix: see the
+# "Version window" section of README.md. Pass --versions to reach further back.
+DEFAULT_VERSIONS = ("2.12.1", "2.13.0", "2.14.0", "2.15.0", "nightly")
+NIGHTLY_INDEX = "https://download.pytorch.org/whl/nightly/"
 PYTHON = "3.13"
 
 
@@ -48,8 +52,20 @@ def env_python(version: str) -> Path:
         return py
     print(f"[sweep] creating venv for torch {version}", file=sys.stderr)
     ENVS.mkdir(exist_ok=True)
-    _run(["uv", "venv", "--python", PYTHON, str(venv)])
-    _run(["uv", "pip", "install", "--python", str(py), f"torch=={version}", "numpy"])
+    # "nightly" is whatever the nightly index serves on the day the venv is
+    # built; the run record carries the exact dev version, so re-create the
+    # venv (rm -rf .envs/torch-nightly) to move to a newer nightly.
+    spec = ["--pre", "torch", "--index-url", NIGHTLY_INDEX] if version == "nightly" \
+        else [f"torch=={version}"]
+    if shutil.which("uv"):
+        _run(["uv", "venv", "--python", PYTHON, str(venv)])
+        _run(["uv", "pip", "install", "--python", str(py), *spec])
+        _run(["uv", "pip", "install", "--python", str(py), "numpy"])
+    else:
+        base = shutil.which(f"python{PYTHON}") or sys.executable
+        _run([base, "-m", "venv", str(venv)])
+        _run([str(py), "-m", "pip", "install", "-q", *spec])
+        _run([str(py), "-m", "pip", "install", "-q", "numpy"])
     return py
 
 
