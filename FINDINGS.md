@@ -122,11 +122,32 @@ process instead (an uncatchable MPSGraph LLVM assert), which is why the
 | 2.15.0 | 0.009 ms |
 | nightly | 0.007 ms |
 
-Global average pooling lowers to `mean` over H×W, and `mean` moved to a native
-Metal kernel in 2.13.0 (#180709); the 2.15.0 reduction work (#198646 among
-others) made it 4x *faster* than 2.12.1. Shipped in two releases, now fixed.
-Recorded because the `reduction` group's geomean in those releases (1.24x,
-2.23x) gave no hint of it.
+Global average pooling to 1x1 is `input.mean({-1, -2}, keepdim=True)`
+(`AdaptiveAveragePooling.cpp`), so the regression belongs to `mean`, not to pooling.
+#180709 moved sum/nansum/mean to Metal kernels in 2.13.0. Their fast paths cover
+only a single inner dim, a single outer dim, or a full reduction. A reduction
+over two dims, even adjacent contiguous ones, took the general kernel, which
+computes an offset for every input element. Standalone check, fp32
+`[8,2048,7,7]`, ms per call:
+
+| | 2.12.1 | 2.13.0 | 2.14.0 | 2.15.0 | nightly |
+|---|---:|---:|---:|---:|---:|
+| `adaptive_avg_pool2d(x, 1)` | 0.213 | 0.703 | 0.594 | 0.026 | 0.057 |
+| `x.mean((-1, -2))` | 0.184 | 0.689 | 0.591 | 0.026 | 0.056 |
+| `x.sum((-1, -2))` | 0.198 | 0.683 | 0.598 | 0.025 | 0.066 |
+| same data as `[16384, 49]`, `.mean(-1)` | 0.143 | 0.271 | 0.062 | 0.025 | 0.052 |
+| `x.amax((-1, -2))` | 0.071 | 1.964 | 1.031 | 0.024 | 0.048 |
+
+On 2.14.0 the same data reduced over one flattened dim is 10x faster than
+over two dims. `amax`, which moved to Metal in the same series (#180752), has the
+same problem and is worse. The fix is #198635 ("Improve adjacent dim
+reduction", in 2.15.0). It merges adjacent reduced dims so they take the
+single-dim fast paths, and was prompted by kornia/kornia#4522. #197397, from
+the same report, routes reductions over size-1 dims to the inner kernel.
+Shipped in two releases, now fixed. Nightly is ~2x slower than 2.15.0 on this
+shape (0.026 → 0.057 ms); at these sizes that may be dispatch overhead and is
+not confirmed. Recorded because the `reduction` group's geomean in those
+releases (1.24x, 2.23x) gave no hint of it: the group has no two-dim reductions.
 
 ### Also visible, not separately confirmed
 
