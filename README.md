@@ -3,7 +3,7 @@
 MPS operator benchmarks across torch versions, shapes, layouts and dtypes.
 
 The goal is to show whether PyTorch's Metal backend is actually getting faster
-release over release, up to the current nightly — and, just as importantly, to catch the cases where it got
+release over release, up to the current release candidate — and, just as importantly, to catch the cases where it got
 faster on average while getting much slower for somebody.
 
 ## Why aggregates lie here
@@ -31,40 +31,43 @@ the axes those bugs actually lived on, and reports the tail next to the average.
 
 ## What the latest sweep found
 
-Sweep of 2.12.1 → 2.13.0 → 2.14.0 → 2.15.0 → nightly (2.16.0.dev20261114) on an
-M4 Pro, macOS 27.2.1. [FINDINGS.md](FINDINGS.md) has the detail and the earlier
-sweeps; [REPORT.md](REPORT.md) is the generated output. Each item below was
-re-confirmed with a standalone script independent of the harness.
+Sweep of 2.12.1 → 2.13.0 → 2.14.0 → 2.15.0 → **2.16.0 rc2** on an M4 Pro, macOS 27.2.1. [FINDINGS.md](FINDINGS.md) has the
+detail and the earlier sweeps; [REPORT.md](REPORT.md) is the generated output.
+Each item below was re-confirmed with a standalone script independent of the
+harness.
 
 Throughput-mode geomean vs 2.12.1 (selected groups; all 14 in FINDINGS.md):
 
-| group | 2.13.0 | 2.14.0 | 2.15.0 | nightly | worst on nightly |
+| group | 2.13.0 | 2.14.0 | 2.15.0 | 2.16.0 rc2 | worst on rc2 |
 |---|---:|---:|---:|---:|---:|
-| attention | 3.51x | 3.30x | 3.28x | 4.66x | 2.62x |
-| reduction | 1.24x | 2.23x | 3.37x | 4.27x | 0.53x |
-| binary | 1.06x | 1.24x | 1.28x | 1.85x | 0.62x |
-| backward (training) | 1.01x | 0.98x | 1.00x | 1.80x | **0.52x** |
-| rnn (LSTM) | 0.99x | 0.98x | 0.98x | 1.71x | 0.89x |
-| pool / resample | 0.74x | 0.60x | 0.92x | 1.35x | **0.13x** |
-| matmul | 1.00x | 1.05x | 1.06x | 1.18x | 0.87x |
-| conv | 1.01x | 0.92x | 0.94x | 1.00x | 0.81x |
+| attention | 3.51x | 3.30x | 3.38x | 4.57x | 2.58x |
+| reduction | 1.24x | 2.23x | 3.48x | 3.89x | 0.49x |
+| binary | 1.06x | 1.24x | 1.28x | 1.78x | 0.58x |
+| backward (training) | 1.01x | 0.98x | 1.02x | 1.63x | **0.45x** |
+| rnn (LSTM) | 0.99x | 0.98x | 0.99x | 1.69x | 0.88x |
+| pool / resample | 0.74x | 0.60x | 0.94x | **2.39x** | 0.70x |
+| matmul | 1.00x | 1.05x | 1.09x | 1.04x | 0.77x |
+| conv | 1.01x | 0.92x | 0.96x | 0.95x | 0.81x |
 
-1. **`upsample_nearest` 2x is 5.6x slower since 2.14.0 and still is on nightly**
-   (SD UNet `[2,1280,16,16]`: 0.30 → 1.66 ms; Flux VAE 1.6x; bilinear 2.0x).
-   Candidate: #186989, the migration of nearest upsampling to Metal.
-2. **`mse_loss` / `smooth_l1_loss` / `huber_loss` forward are 1.6–1.9x slower on
-   nightly at 4096², while ~4x faster at the small latent shape** the PRs were
-   benchmarked on. Unreleased (#201351, #202541, #202542).
+1. **`mse_loss` / `smooth_l1_loss` / `huber_loss` forward are 1.7–1.9x slower than
+   2.15.0 at 4096², and the 2.16.0 RC still has it.** At the small latent shape
+   the PRs were benchmarked on, they are ~4x faster. The Metal port runs an
+   elementwise kernel plus a separate reduction, so it moves twice the bytes
+   (#201351, #202541, #202542). Main has no fix yet.
+2. **`upsample_nearest` 2x was 5.6x slower in 2.14.0 and 2.15.0** (SD UNet
+   `[2,1280,16,16]`: 0.30 → 1.66 ms; Flux VAE 1.6x; bilinear 2.0x). It came from
+   #186989 and is **fixed in the 2.16.0 RC by #205038**, which is now 9x faster
+   than 2.12.1 on that shape.
 3. **fp16 `smooth_l1_loss` / `huber_loss` backward return an all-zero gradient**
    for inputs over ~16K elements in every release through 2.15.0. This is a
-   correctness bug: `1/numel` is subnormal in fp16 and gets flushed. Fixed on
-   nightly only.
+   correctness bug: `1/numel` is subnormal in fp16 and gets flushed. Fixed in
+   the 2.16.0 RC.
 4. **`adaptive_avg_pool2d` to 1x1 (every ResNet head) was 14x slower in 2.13.0 and
-   2.14.0.** Fixed in 2.15.0.
+   2.14.0.** Fixed in 2.15.0 by #198635.
 
 The first sweep's findings re-check cleanly. The strided `max` regression was
 fixed in 2.15.0, and the strided `pow` regression that was "unreleased on trunk"
-shipped in 2.15.0 at 2.2x and is only partly recovered on nightly. On the cells
+shipped in 2.15.0 at 2.2x and is only partly recovered in the 2.16.0 RC (1.3x). On the cells
 both sweeps share, the October 2.14.0 numbers reproduce to a 1.006x geomean,
 with 99% of cells within ±15%.
 
@@ -135,7 +138,8 @@ unless you pass `--allow-mixed-env`.
 
 ## Version window
 
-The default matrix is **2.12.1, 2.13.0, 2.14.0, 2.15.0 and the latest nightly**.
+The default matrix is **2.12.1, 2.13.0, 2.14.0, 2.15.0 and the 2.16.0 release
+candidate**.
 Releases older than 2.12 are deliberately left out:
 
 - Nobody should be on them for MPS. The 2.9–2.11 history is already recorded in
@@ -143,13 +147,19 @@ Releases older than 2.12 are deliberately left out:
   re-measuring it on every OS update buys nothing.
 - They cost a third of the sweep time and contribute only crash workarounds
   (2.9.0 aborts the process on fp16 `smooth_l1_loss_backward`, for example).
-- The interesting comparisons are the last few releases against nightly,
-  which is where the MPSGraph -> Metal migrations are landing now.
+- The interesting comparisons are the last few releases against the upcoming
+  one, which is where the MPSGraph -> Metal migrations land.
 
-`nightly` is whatever `download.pytorch.org/whl/nightly/` serves when its venv is
-built; results are filed under the exact dev version (`2.16.0.dev20261114`). To
-move to a newer nightly, `rm -rf .envs/torch-nightly` and re-run. Use
-`--versions 2.9.0 ...` to reach back further when bisecting an old regression.
+Release candidates come from `download.pytorch.org/whl/test/`, which keeps only
+the latest RC of each version, so an earlier RC cannot be re-measured later. RC wheels
+report the final version number (`2.16.0`), so their results are filed and
+labelled `2.16.0rc`, and each run record keeps `torch.version.git_version`. That
+hash identifies the RC (rc2 is `cc109da7f09`). Rebuild `.envs/torch-2.16.0rc` to
+pick up a newer RC. Pass `--versions ... nightly` for a nightly lane: it is
+whatever `download.pytorch.org/whl/nightly/` serves when `.envs/torch-nightly` is
+built, filed under the exact dev version. In REPORT.md, nightlies of X sort
+before X's RCs, which sort before X itself. Use `--versions 2.9.0 ...` to reach
+back further when bisecting an old regression.
 
 ## Usage
 

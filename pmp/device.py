@@ -214,6 +214,8 @@ def torch_build_info(torch_mod=None) -> dict:
     torch = torch_mod or _t
     info = {
         "torch_version": torch.__version__,
+        # RC wheels report the final version number; the sha tells rc1 from rc2.
+        "git_version": getattr(getattr(torch, "version", None), "git_version", None),
         "python": platform.python_version(),
         "mps_available": bool(torch.backends.mps.is_available()),
     }

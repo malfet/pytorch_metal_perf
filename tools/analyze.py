@@ -30,14 +30,25 @@ NOISE_FLOOR = 0.03
 
 
 def version_key(v: str) -> tuple:
-    """Sort '2.9.0' < '2.14.0' < '2.15.0a0+git9a7fba2'."""
-    m = re.match(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?", v)
+    """Sort '2.14.0' < '2.15.0a0+git9a7fba2' < '2.15.0' < '2.16.0.dev20261114'
+    < '2.16.0rc' < '2.16.0'. Nightlies of X predate X's release candidates,
+    which are cut from a branch taken off a later nightly."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)(?:\.?(dev|a|b|rc)(\d*))?", v)
     if not m:
         return (999, 999, 999, 9, 0)
     major, minor, patch = (int(m.group(i)) for i in (1, 2, 3))
-    # A pre-release of X sorts after every release of X-1 but before X itself.
-    pre = m.group(4)
-    return (major, minor, patch, 0 if pre else 1, int(m.group(5) or 0))
+    stage = {"dev": 0, "a": 1, "b": 2, "rc": 3, None: 4}[m.group(4)]
+    return (major, minor, patch, stage, int(m.group(5) or 0))
+
+
+def run_version(run: dict) -> str:
+    """torch version of a run; RC wheels report the final number, so use the
+    sweep label ("2.16.0rc") to keep them apart from the release."""
+    v = run["torch"]["torch_version"]
+    label = run.get("label", "")
+    if re.fullmatch(r"\d+\.\d+\.\d+rc\d*", label) and "rc" not in v:
+        return label
+    return v
 
 
 def load(results: Path, version_filter: set[str] | None = None) -> tuple[dict, list]:
@@ -59,7 +70,7 @@ def load(results: Path, version_filter: set[str] | None = None) -> tuple[dict, l
                     rows.append(rec)
     for r in rows:
         run = runs[r["run_id"]]
-        r["_version"] = run["torch"]["torch_version"]
+        r["_version"] = run_version(run)
         r["_env_id"] = run["machine"]["env_id"]
         r["_slug"] = run["machine"]["slug"]
         r["_pass"] = run.get("pass_index", 0)
@@ -245,7 +256,7 @@ def render(summary, regressions, dispatch, versions, baseline, runs, md: bool) -
     L += [f"{h2}Measured device peaks (sanity check -- should not vary with torch)", ""]
     peaks_by_ver = {}
     for run in runs.values():
-        peaks_by_ver.setdefault(run["torch"]["torch_version"], run["peaks"])
+        peaks_by_ver.setdefault(run_version(run), run["peaks"])
     if md:
         L += ["| torch | bandwidth GB/s | fp32 GFLOP/s | fp16 GFLOP/s |",
               "|---|---:|---:|---:|"]
@@ -387,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = {
             "machine": next(iter(runs.values()))["machine"],
             "peaks_by_version": {
-                r["torch"]["torch_version"]: r["peaks"] for r in runs.values()
+                run_version(r): r["peaks"] for r in runs.values()
             },
             "versions": versions,
             "baseline": baseline,

@@ -32,8 +32,12 @@ REPO = Path(__file__).resolve().parent.parent
 ENVS = REPO / ".envs"
 # Releases older than 2.12 are deliberately not in the default matrix: see the
 # "Version window" section of README.md. Pass --versions to reach further back.
-DEFAULT_VERSIONS = ("2.12.1", "2.13.0", "2.14.0", "2.15.0", "nightly")
+DEFAULT_VERSIONS = ("2.12.1", "2.13.0", "2.14.0", "2.15.0", "2.16.0rc")
 NIGHTLY_INDEX = "https://download.pytorch.org/whl/nightly/"
+# Release candidates are published to the test index under their final version
+# number ("2.16.0"). Ask for them as "2.16.0rc"; results are filed under that
+# label so a later sweep of the final release does not merge with them.
+TEST_INDEX = "https://download.pytorch.org/whl/test/"
 PYTHON = "3.13"
 
 
@@ -55,8 +59,12 @@ def env_python(version: str) -> Path:
     # "nightly" is whatever the nightly index serves on the day the venv is
     # built; the run record carries the exact dev version, so re-create the
     # venv (rm -rf .envs/torch-nightly) to move to a newer nightly.
-    spec = ["--pre", "torch", "--index-url", NIGHTLY_INDEX] if version == "nightly" \
-        else [f"torch=={version}"]
+    if version == "nightly":
+        spec = ["--pre", "torch", "--index-url", NIGHTLY_INDEX]
+    elif version.endswith("rc"):
+        spec = ["--pre", f"torch=={version[:-2]}", "--index-url", TEST_INDEX]
+    else:
+        spec = [f"torch=={version}"]
     if shutil.which("uv"):
         _run(["uv", "venv", "--python", PYTHON, str(venv)])
         _run(["uv", "pip", "install", "--python", str(py), *spec])
@@ -129,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(args.cooldown)
             py = pythons[version]
             actual = installed_version(py)
+            if version.endswith("rc") and "rc" not in actual:
+                actual = version
             out = args.results / slug / actual / f"{stamp}-p{pass_i}.jsonl"
             print(f"[sweep] pass {pass_i}: torch {actual}", file=sys.stderr)
             cmd = [

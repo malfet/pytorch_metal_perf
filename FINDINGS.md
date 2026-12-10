@@ -1,6 +1,88 @@
 # Findings
 
+## Sweep 4 — 2.16.0 release candidate, macOS 27.2.1 (2026-12-04)
+
+torch 2.16.0 rc2 from the `test` index (`cc109da7f09`, tag `v2.16.0-rc2`; the
+`release/2.16` branch was cut from main on 2026-11-30), interleaved with 2.15.0
+as an anchor: 3 passes each, full matrix, same machine and OS build as Sweep 3.
+The RC wheel reports itself as `2.16.0`, so its results are filed as
+`2.16.0rc`. rc3 has since been tagged; the test index serves only the latest
+RC, so rc1 and rc2 can no longer be installed from it. Sweep 3's nightly results
+(2.16.0.dev20261114) were removed from `results/` with this sweep. The RC
+supersedes them, and they remain in git history (commit `d8f8467`).
+
+**Session drift.** The 2.15.0 anchor passes read 4% faster (throughput
+geomean) than the 2.15.0 passes of 2026-11-14, with 92% of cells within ±15%.
+REPORT.md takes the median over all six 2.15.0 passes.
+
+Throughput-mode geomean vs 2.12.1, with the worst cell:
+
+| group | 2.15.0 | **2.16.0 rc2** | worst on rc2 |
+|---|---:|---:|---:|
+| attention | 3.38x | **4.57x** | 2.58x |
+| reduction | 3.48x | **3.89x** | 0.49x |
+| scan | 2.36x | **2.69x** | 0.94x |
+| copy | 2.30x | **2.44x** | 0.87x |
+| pool / resample | 0.94x | **2.39x** | 0.70x |
+| overhead | 1.75x | **2.35x** | 0.83x |
+| unary | 1.54x | **1.92x** | 0.84x |
+| binary | 1.28x | **1.78x** | 0.58x |
+| rnn | 0.99x | **1.69x** | 0.88x |
+| backward | 1.02x | **1.63x** | 0.45x |
+| normalization | 1.44x | **1.40x** | 0.67x |
+| optimizer | 1.17x | **1.40x** | 0.93x |
+| matmul | 1.09x | **1.04x** | 0.77x |
+| conv | 0.96x | **0.95x** | 0.81x |
+
+Against 2.15.0 in the same session, the RC is faster in every group but conv,
+matmul and normalization, which are flat (within 3–8%). The big steps (attention,
+backward, rnn, binary) are the MPSGraph → Metal migrations Sweep 3 saw on the
+November nightly. An interleaved re-run of reduction, matmul and normalization
+against that nightly put the RC within 3% of it. Pool is the exception, and the
+reason is below.
+
+Standalone re-check of every numbered finding (best of 5 × 100 calls, ms):
+
+| finding | 2.12.1 | 2.15.0 | **2.16.0 rc2** |
+|---|---:|---:|---:|
+| 1. `upsample_nearest` 2x `[2,1280,16,16]` f16 | 0.295 | 1.666 | **0.033** |
+| 1. `upsample_nearest` 2x `[1,256,512,512]` bf16 | 4.81 | 7.70 | **3.60** |
+| 1. `upsample_bilinear` 2x `[1,128,192,256]` f16 | 0.599 | 1.194 | **0.373** |
+| 2. `mse_loss` 4096² f32 | — | 0.587 | **1.141** |
+| 2. `mse_loss` 4096² f16 | — | 0.311 | **0.533** |
+| 2. `smooth_l1_loss` 4096² f32 | — | 0.583 | **1.126** |
+| 3. fp16 `smooth_l1` bwd, nonzero grads / 131072 | — | 0 | **130735** |
+| 4. `adaptive_avg_pool2d` `[8,2048,7,7]` → 1 f32 | — | 0.008 | **0.007** |
+| `mv` 4096² f16 | 0.527 | 0.166 | **0.137** |
+| `pow(x, y.T)` f16 4096² | 0.732 | 1.653 | **0.953** |
+
+- **Finding 1 is fixed in the RC, and the RC is faster than 2.12.1 on every
+  upsample shape:** 9x on the SD UNet shape, 1.3x on the Flux VAE, 1.6x on
+  bilinear. The fix is **#205038** (*Move upsample nearest/bilinear forward onto
+  the plane grid*, 2026-11-17), with #205477 extending it to bicubic, aa and
+  linear1d. Its description confirms the cause: #186989's kernel launched one
+  thread per output pixel and looped serially over all N×C planes (1024
+  threads × 2560 iterations on the SD UNet shape). The bilinear forward had the
+  same loop, which is why it regressed in the same release with no commit of
+  its own. This is the whole of the `pool` jump in the table above.
+- **Finding 2 ships in 2.16.0 unless it is fixed before the final release.**
+  `mse_loss`, `smooth_l1_loss` and `huber_loss` forward at 4096² are 1.7–1.9x
+  slower than 2.15.0 in every dtype. #201351's own description explains why:
+  the Metal forward is "an elementwise kernel followed by a separate
+  reduction". That writes a full-size intermediate and reads it back, so it
+  moves 2x the bytes of the fused MPSGraph version (128 MB → 256 MB for f32
+  4096²), which is exactly the slowdown measured. The PR's benchmarks topped
+  out at 4×32×32×32, where launch cost dominates and the port wins 4–9x. Main
+  has no fix as of 2026-12-03.
+- **Finding 3 (fp16 zero gradients) is fixed in 2.16.0**, so its first fixed
+  release will be 2.16.0.
+- **Finding 4** stays fixed, and so does `mv`. `pow(x, y.T)` stays at 1.3x
+  slower than 2.12.1 (2.2x in 2.15.0).
+
 ## Sweep 3 — 2.12.1 → 2.15.0 → nightly, macOS 27.2.1 (2026-11-14)
+
+(The nightly results this section cites were removed from `results/` in Sweep 4
+and are no longer in REPORT.md; they are in git history at `d8f8467`.)
 
 (Sweep 2, 2.14.0 vs trunk on macOS 27.0.1 in October, produced data in
 `results/` but no separate write-up; it is the baseline for the
